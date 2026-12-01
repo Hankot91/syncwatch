@@ -6,6 +6,7 @@ const watch = process.argv.includes("--watch");
 const options = {
 	entryPoints: {
 		content: "src/content.ts",
+		early: "src/early.ts",
 		background: "src/background.ts",
 		popup: "src/popup.ts",
 	},

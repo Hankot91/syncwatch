@@ -101,6 +101,12 @@ function goToRoom(): void {
 	});
 }
 
+// Te mandamos a otro video y todavía no llegaste: lo que abras mientras tanto no debe arrastrar a la sala
+// (p. ej. si el sitio te deja en otro episodio por error, la sala no se mueve con tu error)
+function isFollowing(): boolean {
+	return roomPage !== null && followedUrl === roomPage.url && isMismatch();
+}
+
 // Solo al unirte: la sala ya estaba viendo algo y tiene prioridad sobre lo que tú tuvieras abierto
 function joinFollow(): void {
 	if (!followPending || !roomPage || !myPage) return;
@@ -146,7 +152,7 @@ function hasVideo(): boolean {
 function pushPage(): void {
 	if (!myPage) return;
 	const video = hasVideo();
-	const key = `${myPage.url}|${myPage.title}|${myPage.nav ?? ""}|${video}`;
+	const key = `${myPage.url}|${myPage.title}|${myPage.nav ?? ""}|${video}|${isFollowing()}`;
 	if (key === lastPushed) return;
 	lastPushed = key;
 	sendToServer({
@@ -155,6 +161,7 @@ function pushPage(): void {
 		title: myPage.title,
 		nav: myPage.nav,
 		video,
+		following: isFollowing(),
 	});
 }
 
@@ -187,11 +194,7 @@ function uiState(): UiState | null {
 function pushUi(): void {
 	if (!session) return;
 	chrome.tabs
-		.sendMessage(
-			session.tabId,
-			{ type: "ui-state", ui: uiState() },
-			{ frameId: 0 },
-		)
+		.sendMessage(session.tabId, { type: "ui-state", ui: uiState() })
 		.catch(() => {});
 }
 
@@ -301,16 +304,12 @@ function handle(msg: ServerMessage): void {
 			break;
 		case "reaction": // no va al chat: se dibuja flotando sobre el video
 			chrome.tabs
-				.sendMessage(
-					session.tabId,
-					{
-						type: "reaction",
-						from: msg.from,
-						emoji: msg.emoji,
-						mine: msg.from.id === you,
-					},
-					{ frameId: 0 },
-				)
+				.sendMessage(session.tabId, {
+					type: "reaction",
+					from: msg.from,
+					emoji: msg.emoji,
+					mine: msg.from.id === you,
+				})
 				.catch(() => {});
 			break;
 		case "event": {
@@ -493,7 +492,7 @@ async function stopSession(message?: string): Promise<void> {
 	sendToServer({ type: "bye" }); // salida a propósito (distinta de un corte de red)
 	if (tabId !== undefined)
 		chrome.tabs
-			.sendMessage(tabId, { type: "ui-state", ui: null }, { frameId: 0 })
+			.sendMessage(tabId, { type: "ui-state", ui: null })
 			.catch(() => {});
 	session = null;
 	members = [];
@@ -696,9 +695,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 				);
 			break;
 		case "ui-get": // el panel de la página recién cargada pide el estado
-			sendResponse(
-				fromPartyTab && sender.frameId === 0 ? uiState() : null,
-			);
+			sendResponse(fromPartyTab ? uiState() : null);
+			break;
+		case "top-fs": // el frame principal tiene un iframe en pantalla completa
+			if (fromPartyTab && session)
+				chrome.tabs
+					.sendMessage(session.tabId, {
+						type: "top-fs",
+						iframe: msg.iframe === true,
+					})
+					.catch(() => {});
+			break;
+		case "frame-ui": // un iframe en pantalla completa muestra su propio panel
+			if (fromPartyTab && session)
+				chrome.tabs
+					.sendMessage(
+						session.tabId,
+						{ type: "frame-ui", active: msg.active === true },
+						{ frameId: 0 },
+					)
+					.catch(() => {});
 			break;
 		case "ui-chat":
 			if (fromPartyTab && typeof msg.text === "string")
@@ -760,6 +776,6 @@ chrome.storage.session.get("session").then(({ session: saved }) => {
 chrome.commands.onCommand.addListener((command) => {
 	if (command === "toggle-panel" && session)
 		chrome.tabs
-			.sendMessage(session.tabId, { type: "ui-toggle" }, { frameId: 0 })
+			.sendMessage(session.tabId, { type: "ui-toggle" })
 			.catch(() => {});
 });

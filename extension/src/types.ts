@@ -25,6 +25,10 @@ export type ReportPageMessage = { type: "report-page" };
 // content script -> background: ¿este frame tiene un video "de verdad" ahora mismo?
 export type VideoInfoMessage = { type: "video-info"; present: boolean };
 export type ReportStateMessage = { type: "report-state" };
+// un iframe en pantalla completa dibuja su propio panel: el del frame principal se esconde mientras tanto
+export type FrameUiMessage = { type: "frame-ui"; active: boolean };
+// el frame principal avisa si su elemento en pantalla completa es un iframe (para que ese iframe dibuje su panel)
+export type TopFsMessage = { type: "top-fs"; iframe: boolean };
 export type ReportPresenceMessage = { type: "report-presence" };
 export type PauseNowMessage = { type: "pause-now" };
 
@@ -39,6 +43,8 @@ export type ToContent =
 	| PauseNowMessage
 	| UiStateMessage
 	| UiToggleMessage
+	| FrameUiMessage
+	| TopFsMessage
 	| InviteErrorMessage
 	| ReactionMessage;
 

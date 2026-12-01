@@ -27,15 +27,15 @@ const CSS = `
 .wrap[hidden] { display: none; }
 button { font: inherit; color: inherit; cursor: pointer; }
 .island {
-	pointer-events: auto; position: fixed; top: 16px; right: 16px; display: flex; align-items: center; gap: 8px;
-	padding: 5px 12px 5px 6px; border-radius: 999px; background: rgba(15,17,23,.92); border: 1px solid #2A2F3F;
+	pointer-events: auto; position: fixed; top: 50%; right: 16px; transform: translateY(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px;
+	padding: 8px 6px; border-radius: 999px; background: rgba(15,17,23,.92); border: 1px solid #2A2F3F;
 	box-shadow: 0 6px 24px rgba(0,0,0,.45); transition: opacity .25s; user-select: none; cursor: pointer;
 }
 .island.dim { opacity: 0; }
 .island:hover, .island:focus-within { opacity: 1; }
-.stack { display: flex; }
-.stack svg { margin-left: -8px; border-radius: 50%; border: 2px solid #0F1117; background: #0F1117; }
-.stack svg:first-child { margin-left: 0; }
+.stack { display: flex; flex-direction: column; align-items: center; }
+.stack svg { margin-top: -8px; border-radius: 50%; border: 2px solid #0F1117; background: #0F1117; }
+.stack svg:first-child { margin-top: 0; }
 .count { font-weight: 600; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #5EEAD4; }
 .dot.off { background: #FB7185; }
@@ -43,7 +43,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .badge { min-width: 18px; padding: 1px 6px; border-radius: 999px; background: #FB7185; color: #1C1917; font-weight: 700; font-size: 12px; text-align: center; }
 .wait[hidden], .badge[hidden] { display: none; }
 .panel {
-	pointer-events: auto; position: fixed; top: 62px; right: 16px; width: 330px; height: min(560px, calc(100vh - 90px));
+	pointer-events: auto; position: fixed; top: 50%; right: 70px; transform: translateY(-50%); width: 330px; height: min(560px, calc(100vh - 40px));
 	display: flex; flex-direction: column; background: #0F1117; border: 1px solid #2A2F3F; border-radius: 14px;
 	box-shadow: 0 12px 40px rgba(0,0,0,.55); overflow: hidden;
 }
@@ -88,6 +88,8 @@ header h2 { margin: 0; flex: 1; font-size: 14px; overflow: hidden; text-overflow
 form { display: flex; gap: 6px; padding: 8px 12px; border-top: 1px solid #2A2F3F; }
 input[type=text] { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px; border: 1px solid #2A2F3F; background: #171A23; color: #ECEEF5; outline: none; font-size: 13px; }
 input[type=text]:focus { border-color: #5EEAD4; }
+input, button { user-select: text; -webkit-user-select: text; }
+button { user-select: none; -webkit-user-select: none; }
 .send { padding: 7px 12px; border-radius: 8px; border: 0; background: #5EEAD4; color: #04201C; font-weight: 700; }
 footer { padding: 8px 12px 10px; border-top: 1px solid #2A2F3F; display: grid; gap: 6px; font-size: 12px; color: #9AA1B5; }
 footer label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
@@ -100,16 +102,58 @@ footer label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 	12% { transform: translateY(-30px) scale(1.1); opacity: 1; }
 	100% { transform: translateY(-55vh) scale(1); opacity: 0; }
 }
+.react { position: absolute; display: flex; flex-direction: column; align-items: center; animation: rdrift 3.2s ease-out forwards; }
+.react b { display: block; font-size: 46px; line-height: 1; font-weight: 400; text-shadow: 0 2px 10px rgba(0,0,0,.55); }
+.react span { margin-top: 4px; padding: 1px 8px; border-radius: 999px; background: rgba(15,17,23,.85); color: #ECEEF5; font-size: 11px; }
+@keyframes rdrift {
+	0% { opacity: 0; transform: translateY(12px) scale(.6); }
+	10% { opacity: 1; transform: translateY(0) scale(1); }
+	80% { opacity: 1; }
+	100% { opacity: 0; transform: translateY(-80px) scale(1); }
+}
+.a-heart b { animation: beat .62s ease-in-out 5; }
+.a-laugh b { animation: laugh .3s ease-in-out infinite; }
+.a-thumb b { animation: thumb 1.4s ease-in-out 2; transform-origin: 50% 90%; }
+.a-fire b { animation: flame .22s ease-in-out infinite alternate; transform-origin: 50% 100%; }
+.a-wow b { animation: gasp 3.2s ease-out forwards; }
+.a-clap b { animation: clap .26s ease-in-out infinite; }
+@keyframes beat { 0%, 100% { transform: scale(1); } 15% { transform: scale(1.4); } 30% { transform: scale(1.05); } 45% { transform: scale(1.32); } 60% { transform: scale(1); } }
+@keyframes laugh { 0%, 100% { transform: rotate(-14deg) translateY(0); } 50% { transform: rotate(14deg) translateY(-9px); } }
+@keyframes thumb {
+	0% { transform: rotate(28deg) translateY(26px) scale(.7); }
+	30% { transform: rotate(-22deg) translateY(-18px) scale(1.4); }
+	50% { transform: rotate(-4deg) translateY(2px) scale(1.15); }
+	70% { transform: rotate(-20deg) translateY(-12px) scale(1.3); }
+	100% { transform: rotate(0) translateY(0) scale(1); }
+}
+@keyframes flame { 0% { transform: scale(1, 1) skewX(-4deg); } 100% { transform: scale(.92, 1.2) skewX(4deg); } }
+@keyframes gasp {
+	0% { transform: scale(.3); } 10% { transform: scale(1.7); } 20% { transform: scale(1.4); }
+	40% { transform: scale(1.5) rotate(-4deg); } 55% { transform: scale(1.4) rotate(4deg); }
+	70% { transform: scale(1.5) rotate(-4deg); } 100% { transform: scale(1.4); }
+}
+@keyframes clap { 0%, 100% { transform: scale(1.25, .95) rotate(-6deg); } 50% { transform: scale(.8, 1.15) rotate(6deg); } }
+.mfloat { position: absolute; bottom: 90px; display: flex; gap: 8px; align-items: flex-start; max-width: min(340px, 80vw); padding: 8px 12px; border-radius: 14px;
+	background: rgba(15,17,23,.92); border: 1px solid #2A2F3F; box-shadow: 0 6px 24px rgba(0,0,0,.45); animation: mrise 7s ease-out forwards; }
+.mfloat svg { flex: none; }
+.mfloat .t { word-break: break-word; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.mfloat .who { font-size: 11px; color: #9AA1B5; margin-bottom: 1px; }
+@keyframes mrise {
+	0% { transform: translateY(24px) scale(.9); opacity: 0; }
+	6% { transform: translateY(0) scale(1); opacity: 1; }
+	75% { opacity: 1; }
+	100% { transform: translateY(-50vh) scale(1); opacity: 0; }
+}
 .reacts { display: flex; justify-content: space-around; padding: 4px 10px; border-top: 1px solid #2A2F3F; }
 .reacts button, .reactbar button { border: 0; background: transparent; font-size: 20px; line-height: 1; padding: 5px 6px; border-radius: 8px; transition: transform .1s; }
 .reacts button:hover, .reactbar button:hover { background: #232838; transform: scale(1.18); }
-.reactbar { pointer-events: auto; position: fixed; top: 62px; right: 16px; display: flex; gap: 2px; padding: 5px 8px; border-radius: 999px; background: rgba(15,17,23,.95); border: 1px solid #2A2F3F; box-shadow: 0 6px 24px rgba(0,0,0,.45); }
+.reactbar { pointer-events: auto; position: fixed; top: 50%; right: 70px; transform: translateY(-50%); display: flex; flex-direction: column; gap: 2px; padding: 8px 5px; border-radius: 999px; background: rgba(15,17,23,.95); border: 1px solid #2A2F3F; box-shadow: 0 6px 24px rgba(0,0,0,.45); }
 .reactbar[hidden], .rbtn[hidden] { display: none; }
 .rbtn { width: 26px; height: 26px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; background: #232838; color: #ECEEF5; }
 .rbtn:hover { background: #3A4052; }
 .rbtn svg { width: 17px; height: 17px; fill: currentColor; }
 .toast {
-	position: fixed; right: 16px; top: 62px; max-width: min(360px, 80vw); padding: 8px 12px; border-radius: 12px;
+	position: fixed; left: 50%; top: 16px; transform: translateX(-50%); max-width: min(360px, 80vw); padding: 8px 12px; border-radius: 12px;
 	background: rgba(15,17,23,.92); border: 1px solid #2A2F3F; box-shadow: 0 6px 24px rgba(0,0,0,.45);
 	pointer-events: none; word-break: break-word;
 }
@@ -205,9 +249,10 @@ export type Ui = {
 	setState(ui: UiState | null): void;
 	toggle(): void;
 	react(name: string, emoji: string): void;
+	setCovered(on: boolean): void;
 };
 
-export function createUi(send: UiSend): Ui {
+export function createUi(send: UiSend, sub = false): Ui {
 	let state: UiState | null = null;
 	let settings: UiSettings = { ...DEFAULT_UI_SETTINGS };
 	let unread = 0;
@@ -219,10 +264,29 @@ export function createUi(send: UiSend): Ui {
 
 	// --- Estructura ---------------------------------------------------------
 	const host = document.createElement("div");
+	host.setAttribute("data-syncwatch", ""); // lo reconoce early.ts
 	host.setAttribute("popover", "manual"); // capa superior: queda por encima de casi todo
 	host.style.cssText =
 		"all:initial;position:fixed;top:0;left:0;width:0;height:0;overflow:visible;";
 	const shadow = host.attachShadow({ mode: "closed" });
+	// Los reproductores (JW Player, etc.) reaccionan a clics, movimiento y rueda dentro de su contenedor:
+	// enfocan el reproductor, alternan play/pausa, muestran controles… Nuestro panel vive dentro de ese contenedor
+	// en pantalla completa, así que cortamos aquí (fase de burbuja, después de que actúen nuestros propios botones).
+	for (const type of [
+		"click",
+		"dblclick",
+		"auxclick",
+		"contextmenu",
+		"mousemove",
+		"mouseover",
+		"mouseout",
+		"pointermove",
+		"pointerover",
+		"pointerout",
+		"wheel",
+		"touchmove",
+	] as const)
+		host.addEventListener(type, (e) => e.stopPropagation());
 	const style = el("style");
 	style.textContent = CSS;
 	const wrap = el("div", "wrap");
@@ -408,6 +472,14 @@ export function createUi(send: UiSend): Ui {
 	}
 	panel.insertBefore(reactRow, waitBar);
 	const floats = el("div", "floats");
+	const REACT_ANIM: Record<string, string> = {
+		"❤️": "heart",
+		"😂": "laugh",
+		"👍": "thumb",
+		"🔥": "fire",
+		"😮": "wow",
+		"👏": "clap",
+	};
 	rbtn.addEventListener("click", (e) => {
 		e.stopPropagation(); // no abre el panel
 		reactBar.hidden = !reactBar.hidden;
@@ -460,24 +532,51 @@ export function createUi(send: UiSend): Ui {
 		capture: true,
 	});
 
-	// --- Teclado: que el chat no active los atajos de la página (espacio, f, k…) ----
-	window.addEventListener(
-		"keydown",
-		(e) => {
-			if (e.target !== host) return; // el foco no está en nuestro panel
-			e.stopImmediatePropagation();
-			if (!e.isComposing && e.key === "Escape") input.blur();
-		},
-		true,
-	);
-	for (const type of ["keyup", "keypress"] as const)
+	// --- Teclado y mouse: el bloqueo de eventos hacia la página lo hace early.ts (corre antes que los scripts de la página).
+	// Aquí solo recibimos el aviso de Escape y recordamos si el foco debe recuperarse.
+	host.addEventListener("sw-escape", () => {
+		keepFocus = false;
+		input.blur();
+	});
+	for (const type of ["pointerdown", "mousedown", "touchstart"] as const)
 		window.addEventListener(
 			type,
 			(e) => {
-				if (e.target === host) e.stopImmediatePropagation();
+				if (e.target !== host) keepFocus = false;
 			},
 			true,
 		);
+	// por si algún reproductor cancela el mousedown (y con él el foco por defecto): al hacer clic enfocamos nosotros
+	form.addEventListener("click", (e) => {
+		if (!(e.target as HTMLElement).closest("input")) return;
+		window.focus(); // en iframes, que el propio frame tenga el foco del teclado
+		input.focus({ preventScroll: true });
+	});
+
+	// Si la página nos quita el foco mientras escribes (reproductores que enfocan su contenedor), lo recuperamos.
+	// Con tope, para no pelear sin fin con una página que insista.
+	let keepFocus = false;
+	let refocusAt: number[] = [];
+	input.addEventListener("focus", () => {
+		keepFocus = true;
+	});
+	input.addEventListener("blur", (e) => {
+		if (!keepFocus) return;
+		const to = e.relatedTarget;
+		if (to instanceof Node && shadow.contains(to)) {
+			keepFocus = false;
+			return;
+		} // pasaste a otro botón del panel
+		window.setTimeout(() => {
+			const now = Date.now();
+			refocusAt = refocusAt.filter((t) => now - t < 2000);
+			if (!keepFocus || !settings.panelOpen || refocusAt.length >= 15)
+				return;
+			if (shadow.activeElement === input) return;
+			refocusAt.push(now);
+			input.focus({ preventScroll: true });
+		}, 0);
+	});
 
 	// --- Acciones ---------------------------------------------------------------
 	function setOpen(open: boolean): void {
@@ -554,8 +653,12 @@ export function createUi(send: UiSend): Ui {
 		return r;
 	}
 
+	// el iframe en pantalla completa dibuja su propio panel; el del frame principal no recibe el mouse ahí
+	let covered = false; // true mientras un iframe en pantalla completa muestra su propio panel
+	const hiddenByIframe = (): boolean => !sub && covered;
+
 	function render(): void {
-		wrap.hidden = state === null;
+		wrap.hidden = state === null || hiddenByIframe();
 		if (!state) return;
 		const s = state;
 		const open = settings.panelOpen;
@@ -615,6 +718,23 @@ export function createUi(send: UiSend): Ui {
 			toastTimer = window.setTimeout(() => (toast.hidden = true), 4500);
 	}
 
+	function floatMessage(
+		from: { name: string; avatar: string },
+		text: string,
+	): void {
+		const f = el("div", "mfloat");
+		const av = el("span");
+		av.innerHTML = avatarSvg(from.avatar, 26);
+		const body = el("div");
+		body.append(el("div", "who", from.name), el("div", "t", text));
+		f.append(av, body);
+		f.style.left = `${Math.max(8, Math.random() * (window.innerWidth - 380) + 8)}px`;
+		f.addEventListener("animationend", () => f.remove());
+		floats.append(f);
+		while (floats.childElementCount > 30)
+			floats.firstElementChild?.remove();
+	}
+
 	// Entradas nuevas del log: no leídos y avisos sobre el video en pantalla completa
 	function handleNewEntries(ui: UiState): void {
 		const fresh: LogEntry[] = [];
@@ -631,7 +751,7 @@ export function createUi(send: UiSend): Ui {
 		for (const e of fresh) {
 			if (e.kind === "chat" && !e.mine) {
 				if (!settings.panelOpen) unread++;
-				if (!settings.panelOpen) showToast(`${e.from.name}: ${e.text}`); // mensaje flotante, con o sin pantalla completa
+				if (!settings.panelOpen) floatMessage(e.from, e.text); // sube flotando como las reacciones
 			} else if (
 				e.kind === "event" &&
 				inFullscreen() &&
@@ -643,6 +763,21 @@ export function createUi(send: UiSend): Ui {
 		}
 		if (fresh.length) wakeIsland();
 	}
+
+	const onStorage = (
+		changes: Record<string, chrome.storage.StorageChange>,
+		area: string,
+	): void => {
+		if (area !== "local" || !changes.uiSettings?.newValue) return;
+		const next = {
+			...DEFAULT_UI_SETTINGS,
+			...(changes.uiSettings.newValue as Partial<UiSettings>),
+		};
+		if (JSON.stringify(next) === JSON.stringify(settings)) return;
+		settings = next;
+		render();
+	};
+	chrome.storage.onChanged.addListener(onStorage);
 
 	void chrome.storage.local.get("uiSettings").then((r) => {
 		settings = {
@@ -656,6 +791,7 @@ export function createUi(send: UiSend): Ui {
 		setState(ui) {
 			state = ui;
 			if (!ui) {
+				if (sub) chrome.storage.onChanged.removeListener(onStorage);
 				host.remove();
 				firstState = true;
 				shown.clear();
@@ -688,16 +824,23 @@ export function createUi(send: UiSend): Ui {
 		},
 		react(name, emoji) {
 			if (!state) return;
-			const f = el("div", "float");
-			f.style.right = `${24 + Math.random() * 170}px`;
+			const kind = REACT_ANIM[emoji] ?? "";
+			const f = el("div", kind ? `react a-${kind}` : "react");
+			// en cualquier parte de la ventana
+			f.style.left = `${Math.max(20, Math.random() * (window.innerWidth - 150) + 20)}px`;
+			f.style.top = `${window.innerHeight * (0.2 + Math.random() * 0.55)}px`;
 			f.append(el("b", undefined, emoji), el("span", undefined, name));
 			f.addEventListener("animationend", () => f.remove());
 			floats.append(f);
 			while (floats.childElementCount > 30)
 				floats.firstElementChild?.remove();
 		},
+		setCovered(on) {
+			covered = on && !sub;
+			render();
+		},
 		toggle() {
-			if (state) setOpen(!settings.panelOpen);
+			if (state && !hiddenByIframe()) setOpen(!settings.panelOpen);
 		},
 	};
 }

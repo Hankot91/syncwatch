@@ -127,7 +127,13 @@ function pickVideo(): HTMLVideoElement | null {
 
 // Deja de ignorar eventos locales solo cuando el video se estabiliza de verdad.
 // onSettled se llama en ese momento (lo usa la espera coordinada para avisar "ready").
-function beginSuppress(video: HTMLVideoElement, onSettled?: () => void): void {
+// want: lo que la sala ordenó. Algunos reproductores (Prime) reanudan solos tras un salto de tiempo;
+// mientras seguimos "en transición" lo comprobamos y volvemos a aplicar la orden (máx. 3 veces).
+function beginSuppress(
+	video: HTMLVideoElement,
+	onSettled?: () => void,
+	want?: VideoState,
+): void {
 	suppressing = true;
 	window.clearTimeout(sendTimer); // cancela cualquier envío pendiente
 	seekedSinceLastSend = false;
@@ -135,9 +141,20 @@ function beginSuppress(video: HTMLVideoElement, onSettled?: () => void): void {
 
 	const startedAt = performance.now();
 	let calmChecks = 0;
+	let enforced = 0;
 	suppressTimer = window.setInterval(() => {
-		calmChecks = isSettled(video) ? calmChecks + 1 : 0;
 		const timedOut = performance.now() - startedAt > MAX_SUPPRESS_MS;
+		if (want && !timedOut && !video.seeking && enforced < 3 && !pending) {
+			const wrong = want.paused ? !video.paused : video.paused;
+			if (wrong) {
+				enforced++;
+				calmChecks = 0;
+				if (want.paused) video.pause();
+				else void video.play().catch(() => {});
+				return;
+			}
+		}
+		calmChecks = isSettled(video) ? calmChecks + 1 : 0;
 		if (calmChecks >= 2 || timedOut) {
 			window.clearInterval(suppressTimer);
 			suppressing = false;
@@ -223,14 +240,15 @@ async function applyRemote(
 	const changed = needsSeek || needsRate || needsPause || needsPlay;
 	if (!changed && !onSettled) return; // ya estamos igual y nadie espera respuesta
 
-	beginSuppress(video, onSettled); // antes de tocar nada: los eventos llegan después
+	beginSuppress(video, onSettled, state); // antes de tocar nada: los eventos llegan después
 
+	// primero pausamos y luego saltamos: así el reproductor no aprovecha el salto para reanudar
+	if (needsPause) video.pause();
 	if (needsSeek) video.currentTime = state.time;
 	if (needsRate) video.playbackRate = state.rate;
 
 	try {
-		if (needsPause) video.pause();
-		else if (needsPlay) await video.play();
+		if (needsPlay) await video.play();
 	} catch (err) {
 		if (err instanceof DOMException && err.name === "NotAllowedError") {
 			console.warn(
@@ -255,12 +273,75 @@ function sendReady(epoch: number): void {
 	chrome.runtime.sendMessage(msg).catch(() => {});
 }
 
-// Panel de la sala: solo en el frame principal
-const ui =
-	window === window.top
-		? createUi((m) => void chrome.runtime.sendMessage(m).catch(() => {}))
-		: null;
+// Panel de la sala: siempre en el frame principal. En un iframe (Vimeo, reproductores incrustados)
+// solo mientras ese iframe está en pantalla completa: ahí el panel del frame principal no recibe
+// el mouse ni los clics, así que el iframe dibuja el suyo.
+const isTop = window === window.top;
+const sendUi = (m: { type: string; text?: string; emoji?: string }): void => {
+	void chrome.runtime.sendMessage(m).catch(() => {});
+};
+let ui: ReturnType<typeof createUi> | null = isTop
+	? createUi(sendUi, false)
+	: null;
 let invite: Invite | null = null;
+
+// true cuando el frame principal puso EL IFRAME mismo en pantalla completa (si puso un div que lo contiene,
+// el panel del frame principal queda encima y funciona; un segundo panel dentro del iframe sería un duplicado)
+let topFsIframe = false;
+
+function frameIsFullscreen(): boolean {
+	const fsEl = document.fullscreenElement;
+	// Si el elemento en pantalla completa es otro iframe, el panel lo crea el frame más profundo, no éste.
+	if (fsEl) return fsEl.tagName !== "IFRAME" && fsEl.tagName !== "FRAME";
+	return (
+		topFsIframe &&
+		screen.width > 0 &&
+		window.innerWidth >= screen.width - 2 &&
+		window.innerHeight >= screen.height - 2 &&
+		pickVideo() !== null
+	);
+}
+
+function syncFrameUi(): void {
+	if (isTop) return;
+	const fs = frameIsFullscreen();
+	if (fs && !ui) {
+		ui = createUi(sendUi, true);
+		void chrome.runtime
+			.sendMessage({ type: "frame-ui", active: true })
+			.catch(() => {});
+		chrome.runtime
+			.sendMessage({ type: "ui-get" })
+			.then((state: UiState | null) => ui?.setState(state))
+			.catch(() => {});
+	} else if (!fs && ui) {
+		ui.setState(null);
+		ui = null;
+		void chrome.runtime
+			.sendMessage({ type: "frame-ui", active: false })
+			.catch(() => {});
+	}
+}
+if (isTop) {
+	document.addEventListener("fullscreenchange", () => {
+		void chrome.runtime
+			.sendMessage({
+				type: "top-fs",
+				iframe: document.fullscreenElement?.tagName === "IFRAME",
+			})
+			.catch(() => {});
+	});
+}
+if (!isTop) {
+	document.addEventListener("fullscreenchange", syncFrameUi);
+	window.addEventListener("resize", syncFrameUi);
+	window.addEventListener("pagehide", () => {
+		if (ui)
+			void chrome.runtime
+				.sendMessage({ type: "frame-ui", active: false })
+				.catch(() => {});
+	});
+}
 
 // Link de invitación (#sw-room=sala): si no estás en una sala, ofrece unirte
 async function checkInvite(): Promise<void> {
@@ -320,11 +401,12 @@ function stripInviteFromUrl(): void {
 	);
 }
 
-if (ui) {
+if (isTop && ui) {
+	const topUi = ui;
 	chrome.runtime
 		.sendMessage({ type: "ui-get" })
 		.then((state: UiState | null) => {
-			ui.setState(state);
+			topUi.setState(state);
 			if (!state) void checkInvite();
 		})
 		.catch(() => {});
@@ -345,6 +427,15 @@ chrome.runtime.onMessage.addListener((msg: ToContent) => {
 			break;
 		case "invite-error":
 			invite?.error(msg.message);
+			break;
+		case "frame-ui":
+			ui?.setCovered(msg.active);
+			break;
+		case "top-fs":
+			if (!isTop) {
+				topFsIframe = msg.iframe;
+				syncFrameUi();
+			}
 			break;
 		case "ui-toggle":
 			ui?.toggle();
