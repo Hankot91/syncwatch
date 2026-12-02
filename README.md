@@ -175,3 +175,7 @@ In the popup open **Ajustes avanzados → Servidor** (advanced settings → serv
 
 ### Contributing
 Issues and pull requests are welcome. We use [Conventional Commits](https://www.conventionalcommits.org/).
+
+## Créditos / Credits
+
+Animated emojis: [Noto Emoji Animation](https://googlefonts.github.io/noto-emoji-animation/) © Google, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

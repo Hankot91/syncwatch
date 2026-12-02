@@ -1,3 +1,4 @@
+import { PICKER, REACTS, animateOnHover, emojiNode, richText } from "./emojis";
 import { avatarSvg } from "./avatars";
 import { DEFAULT_UI_SETTINGS } from "./types";
 import { isLoopback } from "./config";
@@ -103,8 +104,11 @@ footer label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 	100% { transform: translateY(-55vh) scale(1); opacity: 0; }
 }
 .react { position: absolute; display: flex; flex-direction: column; align-items: center; animation: rdrift 3.2s ease-out forwards; }
+.e { display: inline-block; width: 1.25em; height: 1.25em; vertical-align: -0.28em; line-height: 1; }
+.e img { width: 100%; height: 100%; display: block; }
+.e.fb { width: auto; height: auto; }
 .react b { display: block; font-size: 46px; line-height: 1; font-weight: 400; text-shadow: 0 2px 10px rgba(0,0,0,.55); }
-.react span { margin-top: 4px; padding: 1px 8px; border-radius: 999px; background: rgba(15,17,23,.85); color: #ECEEF5; font-size: 11px; }
+.react .nm { margin-top: 4px; padding: 1px 8px; border-radius: 999px; background: rgba(15,17,23,.85); color: #ECEEF5; font-size: 11px; }
 @keyframes rdrift {
 	0% { opacity: 0; transform: translateY(12px) scale(.6); }
 	10% { opacity: 1; transform: translateY(0) scale(1); }
@@ -363,38 +367,13 @@ export function createUi(send: UiSend, sub = false): Ui {
 	waitBar.append(waitLabel, track);
 	const emojiBar = el("div", "emojis");
 	emojiBar.hidden = true;
-	const EMOJIS = [
-		"😀",
-		"😂",
-		"🤣",
-		"😍",
-		"😎",
-		"😮",
-		"😢",
-		"😡",
-		"👍",
-		"👏",
-		"🙌",
-		"🔥",
-		"🎉",
-		"❤️",
-		"💀",
-		"👀",
-		"🍿",
-		"🤔",
-		"😴",
-		"😅",
-		"🥹",
-		"🤯",
-		"😭",
-		"💯",
-	];
 	const emoBtn = el("button", "emo", "😊");
 	emoBtn.type = "button";
 	emoBtn.title = "Emojis";
 	emoBtn.setAttribute("aria-label", "Emojis");
-	for (const e of EMOJIS) {
-		const b = el("button", undefined, e);
+	for (const e of PICKER) {
+		const b = el("button");
+		animateOnHover(b, e);
 		b.type = "button";
 		b.addEventListener("click", () => {
 			const a = input.selectionStart ?? input.value.length;
@@ -454,13 +433,13 @@ export function createUi(send: UiSend, sub = false): Ui {
 	const toast = el("div", "toast");
 	toast.hidden = true;
 	// Reacciones: las mismas seis en la isla (panel cerrado) y en el panel; suben flotando sobre el video
-	const REACTS = ["👍", "😂", "😮", "❤️", "🔥", "👏"];
 	const reactBar = el("div", "reactbar");
 	reactBar.hidden = true;
 	const reactRow = el("div", "reacts");
 	for (const emoji of REACTS) {
 		for (const holder of [reactBar, reactRow]) {
-			const b = el("button", undefined, emoji);
+			const b = el("button");
+			animateOnHover(b, emoji);
 			b.type = "button";
 			b.title = `Reaccionar ${emoji}`;
 			b.addEventListener("click", () => {
@@ -648,7 +627,9 @@ export function createUi(send: UiSend, sub = false): Ui {
 		const body = el("div");
 		if (!e.mine)
 			body.append(el("div", "who", `${e.from.name} · ${hhmm(e.at)}`));
-		body.append(el("div", "bubble", e.text));
+		const bub = el("div", "bubble");
+		bub.append(richText(e.text));
+		body.append(bub);
 		r.append(av, body);
 		return r;
 	}
@@ -726,7 +707,9 @@ export function createUi(send: UiSend, sub = false): Ui {
 		const av = el("span");
 		av.innerHTML = avatarSvg(from.avatar, 26);
 		const body = el("div");
-		body.append(el("div", "who", from.name), el("div", "t", text));
+		const t = el("div", "t");
+		t.append(richText(text));
+		body.append(el("div", "who", from.name), t);
 		f.append(av, body);
 		f.style.left = `${Math.max(8, Math.random() * (window.innerWidth - 380) + 8)}px`;
 		f.addEventListener("animationend", () => f.remove());
@@ -824,12 +807,19 @@ export function createUi(send: UiSend, sub = false): Ui {
 		},
 		react(name, emoji) {
 			if (!state) return;
-			const kind = REACT_ANIM[emoji] ?? "";
-			const f = el("div", kind ? `react a-${kind}` : "react");
+			const f = el("div", "react");
 			// en cualquier parte de la ventana
 			f.style.left = `${Math.max(20, Math.random() * (window.innerWidth - 150) + 20)}px`;
 			f.style.top = `${window.innerHeight * (0.2 + Math.random() * 0.55)}px`;
-			f.append(el("b", undefined, emoji), el("span", undefined, name));
+			// emoji animado de verdad; si no hay archivo, cae al movimiento por CSS del emoji normal
+			const kind = REACT_ANIM[emoji] ?? "";
+			const big = el("b");
+			big.append(
+				emojiNode(emoji, () => {
+					if (kind) f.classList.add(`a-${kind}`);
+				}),
+			);
+			f.append(big, el("span", "nm", name));
 			f.addEventListener("animationend", () => f.remove());
 			floats.append(f);
 			while (floats.childElementCount > 30)

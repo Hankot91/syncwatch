@@ -1,7 +1,7 @@
 {
 	"manifest_version": 3,
 	"name": "SyncWatch",
-	"version": "0.5.4",
+	"version": "0.6.0",
 	"description": "Sincroniza la reproducción de video con amigos en cualquier página",
 	"permissions": ["storage"],
 	"action": {
@@ -29,6 +29,12 @@
 			"js": ["content.js"],
 			"all_frames": true,
 			"run_at": "document_idle"
+		}
+	],
+	"web_accessible_resources": [
+		{
+			"resources": ["emoji/*"],
+			"matches": ["<all_urls>"]
 		}
 	],
 	"commands": {
