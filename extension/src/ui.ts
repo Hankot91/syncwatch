@@ -1,4 +1,4 @@
-import { PICKER, REACTS, animateOnHover, emojiNode, richText } from "./emojis";
+import { PICKER, REACTS, emojiNode, hoverEmoji, richText } from "./emojis";
 import { avatarSvg } from "./avatars";
 import { DEFAULT_UI_SETTINGS } from "./types";
 import { isLoopback } from "./config";
@@ -371,22 +371,30 @@ export function createUi(send: UiSend, sub = false): Ui {
 	emoBtn.type = "button";
 	emoBtn.title = "Emojis";
 	emoBtn.setAttribute("aria-label", "Emojis");
-	for (const e of PICKER) {
-		const b = el("button");
-		animateOnHover(b, e);
-		b.type = "button";
-		b.addEventListener("click", () => {
-			const a = input.selectionStart ?? input.value.length;
-			const z = input.selectionEnd ?? a;
-			input.value = input.value.slice(0, a) + e + input.value.slice(z);
-			input.setSelectionRange(a + e.length, a + e.length);
-			input.focus();
-		});
-		emojiBar.append(b);
+	// los botones se crean (animados) al abrir el selector y se destruyen al cerrarlo: no hay 30 animaciones corriendo en segundo plano
+	function setPicker(open: boolean): void {
+		emojiBar.hidden = !open;
+		if (!open) {
+			emojiBar.replaceChildren();
+			return;
+		}
+		for (const e of PICKER) {
+			const b = el("button");
+			hoverEmoji(b, e);
+			b.type = "button";
+			b.title = e;
+			b.addEventListener("click", () => {
+				const a = input.selectionStart ?? input.value.length;
+				const z = input.selectionEnd ?? a;
+				input.value =
+					input.value.slice(0, a) + e + input.value.slice(z);
+				input.setSelectionRange(a + e.length, a + e.length);
+				input.focus();
+			});
+			emojiBar.append(b);
+		}
 	}
-	emoBtn.addEventListener("click", () => {
-		emojiBar.hidden = !emojiBar.hidden;
-	});
+	emoBtn.addEventListener("click", () => setPicker(emojiBar.hidden === true));
 	const form = el("form");
 	const input = el("input");
 	input.type = "text";
@@ -439,7 +447,7 @@ export function createUi(send: UiSend, sub = false): Ui {
 	for (const emoji of REACTS) {
 		for (const holder of [reactBar, reactRow]) {
 			const b = el("button");
-			animateOnHover(b, emoji);
+			hoverEmoji(b, emoji);
 			b.type = "button";
 			b.title = `Reaccionar ${emoji}`;
 			b.addEventListener("click", () => {
@@ -628,7 +636,7 @@ export function createUi(send: UiSend, sub = false): Ui {
 		if (!e.mine)
 			body.append(el("div", "who", `${e.from.name} · ${hhmm(e.at)}`));
 		const bub = el("div", "bubble");
-		bub.append(richText(e.text));
+		bub.append(richText(e.text, Date.now() - e.at < 4000)); // solo los mensajes recién llegados se animan al dibujarse
 		body.append(bub);
 		r.append(av, body);
 		return r;

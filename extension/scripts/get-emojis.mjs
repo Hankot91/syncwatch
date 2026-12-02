@@ -13,9 +13,15 @@ await mkdir(out, { recursive: true });
 
 let ok = 0;
 const missing = [];
-for (const ch of all) {
-	const k = key(ch);
-	const file = new URL(`${k}.webp`, out);
+const jobs = [];
+for (const ch of all)
+	for (const [ext, req] of [
+		["webp", "animado"],
+		["png", "estático"],
+	])
+		jobs.push({ ch, k: key(ch), ext, req });
+for (const { ch, k, ext } of jobs) {
+	const file = new URL(`${k}.${ext}`, out);
 	try {
 		await stat(file);
 		ok++;
@@ -23,19 +29,19 @@ for (const ch of all) {
 	} catch {}
 	try {
 		const r = await fetch(
-			`https://fonts.gstatic.com/s/e/notoemoji/latest/${k}/512.webp`,
+			`https://fonts.gstatic.com/s/e/notoemoji/latest/${k}/512.${ext}`,
 		);
 		if (!r.ok) throw new Error(`HTTP ${r.status}`);
 		await writeFile(file, Buffer.from(await r.arrayBuffer()));
 		ok++;
-		console.log("✓", ch, k);
+		console.log("✓", ch, k, ext);
 	} catch (e) {
-		missing.push(`${ch} (${k}): ${e.message}`);
+		missing.push(`${ch} (${k}.${ext}): ${e.message}`);
 	}
 }
-console.log(`\n${ok}/${all.length} emojis listos en public/emoji/`);
+console.log(`\n${ok}/${jobs.length} archivos listos en public/emoji/`);
 if (missing.length) {
-	console.log("Sin versión animada (se mostrará el emoji normal):");
+	console.log("No se pudieron descargar (se mostrará el emoji normal):");
 	for (const m of missing) console.log(" -", m);
 }
 console.log("\nAhora corre: npm run build");

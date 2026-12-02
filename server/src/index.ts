@@ -35,7 +35,14 @@ type ClientMessage =
 	| { type: "bye" }
 	| { type: "resync" }
 	| { type: "ping" }
-	| { type: "page"; url: string; title: string; video: boolean; nav?: string }
+	| {
+			type: "page";
+			url: string;
+			title: string;
+			video: boolean;
+			nav?: string;
+			following?: boolean;
+	  }
 	| { type: "state"; state: VideoState; seek: boolean; reply?: boolean }
 	| { type: "ready"; epoch: number };
 
@@ -441,7 +448,9 @@ function changeRoomPage(room: Room, page: PageInfo, by?: WebSocket): void {
 		room.holdTimer = null;
 	}
 	broadcast(room, { type: "room-page", page });
-	console.log(`[${room.name}] nuevo video: ${page.url}`);
+	console.log(
+		`[${room.name}] nuevo video${by ? ` (por ${profileOf.get(by)?.name ?? "?"})` : ""}: ${page.title || page.url}`,
+	);
 
 	// Todos van al video nuevo: esperamos en el segundo 0 a que cada uno llegue y,
 	// cuando estén todos listos (o se agote el tiempo), arrancamos juntos.
@@ -595,6 +604,7 @@ function parse(raw: string): ClientMessage | { error: string } {
 			title,
 			video: m.video === true,
 			nav,
+			following: m.following === true,
 		};
 	}
 
@@ -861,6 +871,7 @@ wss.on("connection", (ws) => {
 				}
 			} else if (
 				parsed.video &&
+				!parsed.following &&
 				anchoredTo.get(ws) === room.page.url &&
 				siteOf(parsed.url) === siteOf(room.page.url)
 			) {
