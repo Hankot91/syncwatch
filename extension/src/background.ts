@@ -697,6 +697,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 		case "ui-get": // el panel de la página recién cargada pide el estado
 			sendResponse(fromPartyTab ? uiState() : null);
 			break;
+		case "party-tab?": // un frame pregunta si su pestaña es la de la sala (para activarse solo entonces)
+			sendResponse({ active: fromPartyTab });
+			break;
 		case "top-fs": // el frame principal tiene un iframe en pantalla completa
 			if (fromPartyTab && session)
 				chrome.tabs

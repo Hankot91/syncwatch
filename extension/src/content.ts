@@ -61,6 +61,7 @@ function isSettled(video: HTMLVideoElement): boolean {
 // --- Local -> otros -------------------------------------------------------
 
 function onVideoEvent(video: HTMLVideoElement, name: string): void {
+	if (!active) return;
 	activeVideo = video;
 	if (suppressing) return; // el cambio lo provocamos nosotros, no el usuario
 	if (name === "seeked") seekedSinceLastSend = true;
@@ -280,9 +281,13 @@ const isTop = window === window.top;
 const sendUi = (m: { type: string; text?: string; emoji?: string }): void => {
 	void chrome.runtime.sendMessage(m).catch(() => {});
 };
-let ui: ReturnType<typeof createUi> | null = isTop
-	? createUi(sendUi, false)
-	: null;
+type UiHandle = ReturnType<typeof createUi>;
+// En el frame principal el panel se crea la primera vez que hace falta (hay sala), no en cada página que abres.
+let ui: UiHandle | null = null;
+function ensureTopUi(): UiHandle | null {
+	if (isTop && !ui) ui = createUi(sendUi, false);
+	return ui;
+}
 let invite: Invite | null = null;
 
 // true cuando el frame principal puso EL IFRAME mismo en pantalla completa (si puso un div que lo contiene,
@@ -303,7 +308,7 @@ function frameIsFullscreen(): boolean {
 }
 
 function syncFrameUi(): void {
-	if (isTop) return;
+	if (isTop || !active) return;
 	const fs = frameIsFullscreen();
 	if (fs && !ui) {
 		ui = createUi(sendUi, true);
@@ -324,6 +329,7 @@ function syncFrameUi(): void {
 }
 if (isTop) {
 	document.addEventListener("fullscreenchange", () => {
+		if (!active) return;
 		void chrome.runtime
 			.sendMessage({
 				type: "top-fs",
@@ -401,13 +407,23 @@ function stripInviteFromUrl(): void {
 	);
 }
 
-if (isTop && ui) {
-	const topUi = ui;
+// Al cargar, ¿esta pestaña es la de la sala? El frame principal lo sabe por "ui-get" (devuelve el estado
+// del panel); los iframes lo preguntan aparte. Si no es la de la sala, el script queda en reposo.
+if (isTop) {
 	chrome.runtime
 		.sendMessage({ type: "ui-get" })
 		.then((state: UiState | null) => {
-			topUi.setState(state);
-			if (!state) void checkInvite();
+			if (state) {
+				activate();
+				ensureTopUi()?.setState(state);
+			} else void checkInvite();
+		})
+		.catch(() => {});
+} else {
+	chrome.runtime
+		.sendMessage({ type: "party-tab?" })
+		.then((r: { active?: boolean } | undefined) => {
+			if (r?.active) activate();
 		})
 		.catch(() => {});
 }
@@ -415,7 +431,13 @@ if (isTop && ui) {
 chrome.runtime.onMessage.addListener((msg: ToContent) => {
 	switch (msg?.type) {
 		case "ui-state":
-			ui?.setState(msg.ui);
+			if (msg.ui) {
+				activate(); // hay sala en esta pestaña: empieza a trabajar
+				ensureTopUi()?.setState(msg.ui);
+			} else {
+				ui?.setState(null);
+				deactivate(); // saliste de la sala: vuelve al reposo
+			}
 			if (msg.ui && invite) {
 				invite.close();
 				invite = null;
@@ -480,12 +502,6 @@ chrome.runtime.onMessage.addListener((msg: ToContent) => {
 	}
 });
 
-scan();
-new MutationObserver(scan).observe(document.documentElement, {
-	childList: true,
-	subtree: true,
-});
-
 // --- Página actual (solo el frame principal) --------------------------------
 
 function reportPage(): void {
@@ -509,20 +525,6 @@ function pageKey(): string {
 		"|" +
 		(site === "pending" ? "pending" : (site?.id ?? ""))
 	);
-}
-
-if (window === window.top) {
-	let lastKey = pageKey();
-	reportPage();
-	void autoPlayRequestedEpisode();
-	window.setInterval(() => {
-		const key = pageKey();
-		if (key === lastKey) return;
-		lastKey = key;
-		reportPage(); // enseguida, para que la sala reaccione rápido
-		// los sitios que no recargan (YouTube) actualizan el título un instante después
-		window.setTimeout(reportPage, 1000);
-	}, 300);
 }
 
 // --- ¿Hay un video "de verdad" en este frame? -----------------------------------
@@ -563,5 +565,73 @@ function checkPresence(): void {
 	const msg: VideoInfoMessage = { type: "video-info", present };
 	chrome.runtime.sendMessage(msg).catch(() => {});
 }
-window.setInterval(checkPresence, 300);
-checkPresence();
+
+// --- Activación -----------------------------------------------------------------
+// Este script se inyecta en TODAS las páginas y frames, pero solo trabaja en la pestaña de la sala:
+// el observador del DOM, los temporizadores y el panel arrancan al entrar a una sala y se detienen al salir.
+// Así el resto de pestañas queda en reposo y el service worker no se despierta cada pocos segundos por frame.
+let active = false;
+let scanObserver: MutationObserver | null = null;
+let scanQueued = false;
+let presenceTimer: number | undefined;
+let pageTimer: number | undefined;
+let lastKey = "";
+const SCAN_THROTTLE_MS = 200; // el DOM de algunos sitios cambia decenas de veces por segundo
+
+function queueScan(): void {
+	if (scanQueued) return;
+	scanQueued = true;
+	window.setTimeout(() => {
+		scanQueued = false;
+		if (active) scan();
+	}, SCAN_THROTTLE_MS);
+}
+
+function activate(): void {
+	if (active) return;
+	active = true;
+	scan();
+	scanObserver = new MutationObserver(queueScan);
+	scanObserver.observe(document.documentElement, {
+		childList: true,
+		subtree: true,
+	});
+	presenceTimer = window.setInterval(checkPresence, 300);
+	checkPresence();
+	if (isTop) {
+		lastKey = pageKey();
+		reportPage();
+		void autoPlayRequestedEpisode();
+		pageTimer = window.setInterval(() => {
+			const key = pageKey();
+			if (key === lastKey) return;
+			lastKey = key;
+			reportPage(); // enseguida, para que la sala reaccione rápido
+			// los sitios que no recargan (YouTube) actualizan el título un instante después
+			window.setTimeout(() => {
+				if (active) reportPage();
+			}, 1000);
+		}, 300);
+	}
+}
+
+function deactivate(): void {
+	if (!active) return;
+	active = false;
+	scanObserver?.disconnect();
+	scanObserver = null;
+	window.clearInterval(presenceTimer);
+	window.clearInterval(pageTimer);
+	window.clearTimeout(sendTimer);
+	window.clearInterval(suppressTimer);
+	suppressing = false;
+	pendingRemote = null;
+	pending = null;
+	hideOverlay();
+	lastPresent = null;
+	presentSince = 0;
+	if (!isTop && ui) {
+		ui.setState(null);
+		ui = null;
+	}
+}

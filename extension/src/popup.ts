@@ -112,9 +112,13 @@ function selectedRoom(): RoomSummary | undefined {
 function syncJoinPassword(): void {
 	const r = selectedRoom();
 	joinPassBox.hidden = !r?.locked;
-	if (r?.locked)
-		joinPassLabel.innerHTML = `${svg(ICON_LOCK, 12)}Contraseña de la sala ${r.name}`;
-	else joinPass.value = "";
+	if (r?.locked) {
+		joinPassLabel.replaceChildren();
+		joinPassLabel.insertAdjacentHTML("beforeend", svg(ICON_LOCK, 12));
+		joinPassLabel.append(`Contraseña de la sala ${r.name}`);
+	} else {
+		joinPass.value = "";
+	}
 }
 
 function drawRooms(): void {
