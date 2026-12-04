@@ -351,7 +351,15 @@ if (!isTop) {
 
 // Link de invitación (#sw-room=sala): si no estás en una sala, ofrece unirte
 async function checkInvite(): Promise<void> {
-	const room = location.hash.match(/sw-room=([^&]+)/)?.[1];
+	let hash = location.hash;
+	if (!/sw-room=/.test(hash)) {
+		// el sitio pudo borrar el hash o redirigir: early.ts lo guardó al cargar
+		const r: { hash?: string } | undefined = await chrome.runtime
+			.sendMessage({ type: "invite-get" })
+			.catch(() => undefined);
+		hash = r?.hash ?? "";
+	}
+	const room = hash.match(/sw-room=([^&]+)/)?.[1];
 	if (!room) return;
 	const state: UiState | null = await chrome.runtime
 		.sendMessage({ type: "ui-get" })
@@ -361,14 +369,14 @@ async function checkInvite(): Promise<void> {
 		profile: { name: string; avatar: string } | null;
 	};
 	const roomName = decodeURIComponent(room);
-	const serverRaw = location.hash.match(/sw-server=([^&]+)/)?.[1];
+	const serverRaw = hash.match(/sw-server=([^&]+)/)?.[1];
 	const server = serverRaw
 		? normalizeServerUrl(decodeURIComponent(serverRaw))
 		: null;
 	invite = showInvite({
 		room: roomName,
 		server: server ?? undefined,
-		locked: /sw-lock=1/.test(location.hash),
+		locked: /sw-lock=1/.test(hash),
 		name: saved.profile?.name ?? "",
 		avatar: saved.profile?.avatar ?? "zorro",
 		onJoin: (name, password, avatar) => {
@@ -409,24 +417,41 @@ function stripInviteFromUrl(): void {
 
 // Al cargar, ¿esta pestaña es la de la sala? El frame principal lo sabe por "ui-get" (devuelve el estado
 // del panel); los iframes lo preguntan aparte. Si no es la de la sala, el script queda en reposo.
-if (isTop) {
-	chrome.runtime
-		.sendMessage({ type: "ui-get" })
-		.then((state: UiState | null) => {
-			if (state) {
-				activate();
-				ensureTopUi()?.setState(state);
-			} else void checkInvite();
-		})
-		.catch(() => {});
-} else {
-	chrome.runtime
-		.sendMessage({ type: "party-tab?" })
-		.then((r: { active?: boolean } | undefined) => {
-			if (r?.active) activate();
-		})
-		.catch(() => {});
+// Si la respuesta fue "no" pero la sala se estaba conectando justo en ese momento, se vuelve a preguntar unas
+// pocas veces (2 s, 6 s, 15 s): así un frame que cargó antes de que el servidor respondiera no se queda dormido.
+const RECHECK_MS = [2000, 6000, 15000];
+function checkParty(attempt = 0): void {
+	const again = (): void => {
+		if (!active && attempt < RECHECK_MS.length)
+			window.setTimeout(
+				() => checkParty(attempt + 1),
+				RECHECK_MS[attempt],
+			);
+	};
+	if (isTop) {
+		chrome.runtime
+			.sendMessage({ type: "ui-get" })
+			.then((state: UiState | null) => {
+				if (state) {
+					activate();
+					ensureTopUi()?.setState(state);
+				} else {
+					if (attempt === 0) void checkInvite();
+					again();
+				}
+			})
+			.catch(again);
+	} else {
+		chrome.runtime
+			.sendMessage({ type: "party-tab?" })
+			.then((r: { active?: boolean } | undefined) => {
+				if (r?.active) activate();
+				else again();
+			})
+			.catch(again);
+	}
 }
+checkParty();
 
 chrome.runtime.onMessage.addListener((msg: ToContent) => {
 	switch (msg?.type) {

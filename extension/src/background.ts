@@ -74,6 +74,7 @@ let followedUrl: string | null = null; // último video de la sala al que ya nos
 let followPending = true; // al unirte: si la sala está en otro video, te lleva (la sala tiene prioridad)
 const videoFrames = new Map<number, boolean>(); // frame de la pestaña -> ¿tiene un video real?
 let lastPushed = ""; // lo último que le contamos al servidor sobre nuestra página
+const INVITE_KEEP_MS = 10 * 60_000; // cuánto recordamos un link de invitación si el sitio borró el hash
 const FOLLOW_GRACE_MS = 5000; // igual que en el servidor
 let freezeUntil = 0; // hasta cuándo pausamos el video que aparezca (la página nueva arranca sola)
 let inRoomPage = false; // ¿estábamos en el video de la sala la última vez que miramos?
@@ -593,6 +594,7 @@ async function joinFromInvite(
 	const fromLink =
 		typeof server === "string" ? normalizeServerUrl(server) : null;
 	if (fromLink) await chrome.storage.local.set({ serverUrl: fromLink });
+	void chrome.storage.session.remove(`invite:${tabId}`);
 	await startSession({
 		serverUrl: fromLink ?? (await getServerUrl()),
 		room,
@@ -604,7 +606,34 @@ async function joinFromInvite(
 }
 
 // Los listeners se registran al nivel superior: el service worker se despierta y duerme
+// El service worker se duerme y al despertar "session" está vacío hasta que se lee de chrome.storage.session.
+// Los mensajes que lo despiertan (un iframe preguntando "¿es esta la pestaña de la sala?") esperan a esa lectura;
+// si no, la respuesta sería "no" y ese frame se quedaría en reposo para siempre.
+let sessionRestored = false;
+const sessionRestoring: Promise<void> = chrome.storage.session
+	.get("session")
+	.then(({ session: saved }) => {
+		if (saved && !session) {
+			session = saved as Session;
+			connect();
+		}
+	})
+	.catch(() => {})
+	.finally(() => {
+		sessionRestored = true;
+	});
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+	if (sessionRestored) return handleMessage(msg, sender, sendResponse);
+	void sessionRestoring.then(() => handleMessage(msg, sender, sendResponse));
+	return true; // la respuesta llega cuando termine la restauración
+});
+
+function handleMessage(
+	msg: any,
+	sender: chrome.runtime.MessageSender,
+	sendResponse: (response?: unknown) => void,
+): boolean | undefined {
 	const fromPartyTab = session !== null && sender.tab?.id === session.tabId;
 
 	switch (msg?.type) {
@@ -683,6 +712,37 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 		case "list-rooms": // el popup pide la lista de salas del servidor
 			void listRooms().then(sendResponse);
 			return true; // respuesta asíncrona
+		case "invite-seen": // early.ts vio un link de invitación al cargar la pestaña: lo recordamos un rato
+			if (
+				sender.tab?.id !== undefined &&
+				sender.frameId === 0 &&
+				typeof msg.hash === "string" &&
+				msg.hash.length < 600
+			)
+				void chrome.storage.session.set({
+					[`invite:${sender.tab.id}`]: {
+						hash: msg.hash,
+						at: Date.now(),
+					},
+				});
+			break;
+		case "invite-get": // la página pregunta si esta pestaña venía de un link de invitación (aunque el sitio borrara el hash)
+			if (sender.tab?.id !== undefined) {
+				const key = `invite:${sender.tab.id}`;
+				void chrome.storage.session.get(key).then((r) => {
+					const inv = r[key] as
+						| { hash: string; at: number }
+						| undefined;
+					sendResponse(
+						inv && Date.now() - inv.at < INVITE_KEEP_MS
+							? { hash: inv.hash }
+							: {},
+					);
+				});
+				return true; // respuesta asíncrona
+			}
+			sendResponse({});
+			break;
 		case "join-invite": // la tarjeta de invitación de la página pide entrar a una sala
 			if (sender.tab?.id !== undefined && typeof msg.room === "string")
 				void joinFromInvite(
@@ -755,7 +815,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 				});
 			break;
 	}
-});
+	return undefined;
+}
 
 // La pestaña empieza a cargar otra página: los frames de la anterior ya no existen
 chrome.tabs.onUpdated.addListener((tabId, info) => {
@@ -764,15 +825,8 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+	void chrome.storage.session.remove(`invite:${tabId}`);
 	if (session?.tabId === tabId) void stopSession();
-});
-
-// Si el service worker se durmió y despertó, retomamos la sesión guardada
-chrome.storage.session.get("session").then(({ session: saved }) => {
-	if (saved && !session) {
-		session = saved as Session;
-		connect();
-	}
 });
 
 // Atajo de teclado para mostrar u ocultar el panel (se cambia en chrome://extensions/shortcuts)
