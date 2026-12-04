@@ -133,9 +133,9 @@ const AVATARS = ["zorro", "gato", "rana", "pinguino", "robot", "fantasma"];
 const FOLLOW_GRACE_MS = 5000; // tras quedar sincronizado, un cambio de URL así de rápido no arrastra a la sala
 
 // Límites para mensajes de reproducción y rangos válidos
-const STATE_BURST = 10; // máximo de "state"...
+const STATE_BURST = 30; // máximo de "state"... (un reproductor con anuncios puede pausar/reanudar muchas veces seguidas)
 const STATE_WINDOW_MS = 5_000; // ...cada 5 s por persona
-const PAGE_BURST = 20; // máximo de "page"...
+const PAGE_BURST = 40; // máximo de "page"...
 const PAGE_WINDOW_MS = 5_000; // ...cada 5 s por persona
 const MIN_RATE = 0.0625; // mismos límites que acepta Chrome
 const MAX_RATE = 16;
@@ -189,6 +189,17 @@ function tooFast(
 	times.push(now);
 	map.set(ws, times);
 	return false;
+}
+
+// Si se descartan mensajes por exceso, que se note en el log (si no, parece que "no sincroniza" sin motivo)
+const dropLogged = new WeakMap<WebSocket, number>();
+function logDrop(room: Room, ws: WebSocket, what: string): void {
+	const now = Date.now();
+	if (now - (dropLogged.get(ws) ?? 0) < 5000) return;
+	dropLogged.set(ws, now);
+	console.log(
+		`[${room.name}] límite de velocidad: se descartan mensajes "${what}" de ${profileOf.get(ws)?.name ?? "alguien"}`,
+	);
 }
 
 // Lo mismo pero por IP (así reconectar no reinicia el contador)
@@ -1052,7 +1063,10 @@ wss.on("connection", (ws, req) => {
 		}
 
 		if (parsed.type === "page") {
-			if (tooFast(pageTimes, ws, PAGE_BURST, PAGE_WINDOW_MS)) return;
+			if (tooFast(pageTimes, ws, PAGE_BURST, PAGE_WINDOW_MS)) {
+				logDrop(room, ws, "page");
+				return;
+			}
 			const wasSynced = isSynced(room, ws);
 			pageOf.set(ws, parsed.url);
 			videoOf.set(ws, parsed.video);
@@ -1152,7 +1166,10 @@ wss.on("connection", (ws, req) => {
 		if (!isSynced(room, ws)) return;
 
 		if (parsed.type === "state") {
-			if (tooFast(stateTimes, ws, STATE_BURST, STATE_WINDOW_MS)) return;
+			if (tooFast(stateTimes, ws, STATE_BURST, STATE_WINDOW_MS)) {
+				logDrop(room, ws, "state");
+				return;
+			}
 			if (parsed.reply) {
 				// Respuesta a "request-state": dice DÓNDE va, no si hay que reproducir. Puede estar
 				// pausado solo porque una espera anterior lo detuvo; lo que cuenta es lo que la gente quiere.
