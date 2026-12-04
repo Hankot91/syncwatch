@@ -1,5 +1,7 @@
 import { WebSocketServer, WebSocket } from "ws";
-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { randomBytes, scrypt, timingSafeEqual, createHash } from "node:crypto";
+import { promisify } from "node:util";
+import type { IncomingMessage } from "node:http";
 
 type VideoState = { paused: boolean; time: number; rate: number };
 type PageInfo = { url: string; title: string; nav?: string };
@@ -130,6 +132,27 @@ const RECONNECT_GRACE_MS = 30_000; // volver en este tiempo cuenta como "volvió
 const AVATARS = ["zorro", "gato", "rana", "pinguino", "robot", "fantasma"];
 const FOLLOW_GRACE_MS = 5000; // tras quedar sincronizado, un cambio de URL así de rápido no arrastra a la sala
 
+// Límites para mensajes de reproducción y rangos válidos
+const STATE_BURST = 10; // máximo de "state"...
+const STATE_WINDOW_MS = 5_000; // ...cada 5 s por persona
+const PAGE_BURST = 20; // máximo de "page"...
+const PAGE_WINDOW_MS = 5_000; // ...cada 5 s por persona
+const MIN_RATE = 0.0625; // mismos límites que acepta Chrome
+const MAX_RATE = 16;
+const MAX_TIME = 7 * 24 * 3600; // 1 semana en segundos
+
+// Límite por IP para todo lo que cuesta scrypt (verificar o crear salas con contraseña)
+const IP_SCRYPT_BURST = 10; // máximo de cálculos...
+const IP_SCRYPT_WINDOW_MS = 60_000; // ...por minuto y por IP
+
+// CAMBIO 6: revisión de Origin.
+// ALLOW_ANY_ORIGIN=1 la desactiva (solo por si algo falla); ALLOWED_ORIGINS="https://a.com,https://b.com" agrega excepciones.
+const ALLOW_ANY_ORIGIN = process.env.ALLOW_ANY_ORIGIN === "1";
+const EXTRA_ORIGINS = (process.env.ALLOWED_ORIGINS ?? "")
+	.split(",")
+	.map((s) => s.trim())
+	.filter(Boolean);
+
 const rooms = new Map<string, Room>();
 const roomOf = new WeakMap<WebSocket, Room>();
 const pageOf = new WeakMap<WebSocket, string>(); // última URL que reportó cada miembro
@@ -138,12 +161,106 @@ const adTimers = new WeakMap<WebSocket, ReturnType<typeof setTimeout>>();
 const videoOf = new WeakMap<WebSocket, boolean>(); // ¿su pestaña tiene un video real ahora?
 const anchoredTo = new WeakMap<WebSocket, string>(); // video de la sala al que estaba "enganchado"
 const alive = new WeakSet<WebSocket>();
-const profileOf = new WeakMap<WebSocket, Profile>();
+const profileOf = new WeakMap<WebSocket, Profile>(); // perfil PÚBLICO (con id público, nunca el secreto)
 const chatTimes = new WeakMap<WebSocket, number[]>();
 const passFails = new WeakMap<WebSocket, number>();
 const reactTimes = new WeakMap<WebSocket, number[]>();
 const listTimes = new WeakMap<WebSocket, number[]>();
-const recentlyDropped = new Map<string, number>(); // "sala|id" -> cuándo perdió la conexión
+const stateTimes = new WeakMap<WebSocket, number[]>();
+const pageTimes = new WeakMap<WebSocket, number[]>();
+const recentlyDropped = new Map<string, number>(); // "sala|id público" -> cuándo perdió la conexión
+const ipOf = new WeakMap<WebSocket, string>(); // IP real de cada conexión
+const joining = new WeakSet<WebSocket>(); // conexiones que están entrando a una sala ahora mismo
+const scryptByIp = new Map<string, number[]>(); // IP -> momentos de sus últimos cálculos de scrypt
+
+// true si esta conexión ya mandó demasiados mensajes en la ventana
+function tooFast(
+	map: WeakMap<WebSocket, number[]>,
+	ws: WebSocket,
+	burst: number,
+	windowMs: number,
+): boolean {
+	const now = Date.now();
+	const times = (map.get(ws) ?? []).filter((t) => now - t < windowMs);
+	if (times.length >= burst) {
+		map.set(ws, times);
+		return true;
+	}
+	times.push(now);
+	map.set(ws, times);
+	return false;
+}
+
+// Lo mismo pero por IP (así reconectar no reinicia el contador)
+function tooFastIp(ip: string): boolean {
+	const now = Date.now();
+	const times = (scryptByIp.get(ip) ?? []).filter(
+		(t) => now - t < IP_SCRYPT_WINDOW_MS,
+	);
+	if (times.length >= IP_SCRYPT_BURST) {
+		scryptByIp.set(ip, times);
+		return true;
+	}
+	times.push(now);
+	scryptByIp.set(ip, times);
+	return false;
+}
+
+// IP real del cliente. Detrás de cloudflared/tailscale la conexión llega desde localhost,
+// y solo en ese caso confiamos en los encabezados con la IP verdadera (si no, cualquiera podría falsificarlos).
+function clientIp(req: IncomingMessage): string {
+	const direct = req.socket.remoteAddress ?? "desconocida";
+	const loopback =
+		direct === "127.0.0.1" ||
+		direct === "::1" ||
+		direct === "::ffff:127.0.0.1";
+	if (!loopback) return direct;
+	const cf = req.headers["cf-connecting-ip"];
+	if (typeof cf === "string" && cf.length > 0 && cf.length <= 64) return cf;
+	const xff = req.headers["x-forwarded-for"];
+	if (typeof xff === "string") {
+		const first = xff.split(",")[0]?.trim();
+		if (first && first.length <= 64) return first;
+	}
+	return direct;
+}
+
+// CAMBIO 6: un navegador SIEMPRE manda Origin en un WebSocket. La extensión manda chrome-extension://<id>;
+// una página web mandaría https://sitio.com y se rechaza. Sin Origin = no es un navegador (scripts, pruebas): pasa.
+// Ojo: esto frena páginas web, no es autenticación (un script puede inventar su Origin).
+function originAllowed(origin: string | undefined): boolean {
+	if (ALLOW_ANY_ORIGIN) return true;
+	if (origin === undefined || origin === "") return true;
+	if (origin.startsWith("chrome-extension://")) return true;
+	return EXTRA_ORIGINS.includes(origin);
+}
+
+// CAMBIO 7: el id que manda el cliente es un SECRETO (sirve para reconocer que eres tú al reconectar).
+// A los demás solo se les muestra un id público derivado con un hash: no se puede volver al secreto,
+// así que nadie puede entrar "como tú" (ni expulsarte) aunque vea tu id público.
+function publicId(secret: string): string {
+	return createHash("sha256")
+		.update(`syncwatch:${secret}`)
+		.digest("hex")
+		.slice(0, 32);
+}
+
+// CAMBIO 7: apodo único dentro de la sala. Si ya hay un "Ana", la segunda queda como "Ana (2)".
+function uniqueName(room: Room, wanted: string): string {
+	const taken = new Set<string>();
+	for (const m of room.members) {
+		const p = profileOf.get(m);
+		if (p) taken.add(p.name.toLowerCase());
+	}
+	if (!taken.has(wanted.toLowerCase())) return wanted;
+	for (let n = 2; n < 100; n++) {
+		const suffix = ` (${n})`;
+		const candidate =
+			wanted.slice(0, MAX_NAME_LENGTH - suffix.length).trimEnd() + suffix;
+		if (!taken.has(candidate.toLowerCase())) return candidate;
+	}
+	return wanted;
+}
 
 function send(ws: WebSocket, msg: ServerMessage): void {
 	if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
@@ -155,18 +272,28 @@ function broadcast(room: Room, msg: ServerMessage, except?: WebSocket): void {
 	}
 }
 
-function hashPassword(password: string, salt: string): string {
-	return scryptSync(password, salt, 32).toString("hex");
+// scrypt asíncrono (corre en el pool de hilos, no bloquea al servidor).
+// Mismos parámetros por defecto que scryptSync, así que los hashes son compatibles.
+const scryptAsync = promisify(scrypt) as (
+	password: string,
+	salt: string,
+	keylen: number,
+) => Promise<Buffer>;
+
+async function hashPassword(password: string, salt: string): Promise<string> {
+	return (await scryptAsync(password, salt, 32)).toString("hex");
 }
 
-function makePass(password: string): { salt: string; hash: string } {
+async function makePass(
+	password: string,
+): Promise<{ salt: string; hash: string }> {
 	const salt = randomBytes(16).toString("hex");
-	return { salt, hash: hashPassword(password, salt) };
+	return { salt, hash: await hashPassword(password, salt) };
 }
 
-function checkPass(room: Room, password: string): boolean {
+async function checkPass(room: Room, password: string): Promise<boolean> {
 	if (!room.pass) return true;
-	const a = Buffer.from(hashPassword(password, room.pass.salt), "hex");
+	const a = Buffer.from(await hashPassword(password, room.pass.salt), "hex");
 	const b = Buffer.from(room.pass.hash, "hex");
 	return a.length === b.length && timingSafeEqual(a, b);
 }
@@ -527,10 +654,11 @@ function parse(raw: string): ClientMessage | { error: string } {
 			};
 		}
 		const pr = m.profile as Record<string, unknown> | undefined;
+		// el id es un secreto: mínimo 16 caracteres (la extensión usa un UUID de 36)
 		if (
 			!pr ||
 			typeof pr.id !== "string" ||
-			pr.id.length < 8 ||
+			pr.id.length < 16 ||
 			pr.id.length > 64
 		) {
 			return { error: "profile.id inválido" };
@@ -620,12 +748,17 @@ function parse(raw: string): ClientMessage | { error: string } {
 				error: "state inválido: se espera { paused: boolean, time: number, rate: number }",
 			};
 		}
+		const time = s.time as number;
+		const rate = s.rate as number;
+		if (time < 0 || time > MAX_TIME || rate < MIN_RATE || rate > MAX_RATE) {
+			return { error: "state fuera de rango" };
+		}
 		return {
 			type: "state",
 			state: {
 				paused: s.paused,
-				time: s.time as number,
-				rate: s.rate as number,
+				time,
+				rate,
 			},
 			seek: m.seek === true,
 			reply: m.reply === true,
@@ -641,14 +774,184 @@ function parse(raw: string): ClientMessage | { error: string } {
 	return { error: `Tipo de mensaje desconocido: ${String(m.type)}` };
 }
 
-const wss = new WebSocketServer({ port: PORT, maxPayload: 4096 });
+// Entrar a una sala. Es asíncrona porque verificar/crear la contraseña usa scrypt async.
+async function handleJoin(
+	ws: WebSocket,
+	parsed: Extract<ClientMessage, { type: "join" }>,
+): Promise<void> {
+	// no se permiten dos "join" a la vez en la misma conexión
+	if (joining.has(ws)) {
+		send(ws, { type: "error", message: "Ya estás entrando a una sala" });
+		return;
+	}
+	joining.add(ws);
+	try {
+		leave(ws); // si ya estaba en otra sala, sale primero
 
-wss.on("connection", (ws) => {
+		const rejectPassword = (message: string): void => {
+			const fails = (passFails.get(ws) ?? 0) + 1;
+			passFails.set(ws, fails);
+			send(ws, { type: "error", code: "password", message });
+			if (fails >= MAX_PASSWORD_FAILS) ws.close();
+		};
+		const tooMany = (): void =>
+			send(ws, {
+				type: "error",
+				message:
+					"Demasiados intentos con contraseña. Espera un minuto.",
+			});
+
+		// Revisiones de cupo (baratas). Se repiten después del await por si algo cambió.
+		const capacityError = (r: Room | undefined): string | null => {
+			if (!r && rooms.size >= MAX_ROOMS)
+				return "El servidor alcanzó el máximo de salas";
+			if (r && r.members.size >= MAX_ROOM_MEMBERS)
+				return `La sala está llena (máximo ${MAX_ROOM_MEMBERS})`;
+			return null;
+		};
+
+		const existing = rooms.get(parsed.room);
+		const early = capacityError(existing);
+		if (early) {
+			send(ws, { type: "error", message: early });
+			return;
+		}
+
+		const ip = ipOf.get(ws) ?? "desconocida";
+		let newPass: { salt: string; hash: string } | null = null;
+
+		if (existing?.pass) {
+			// sala con contraseña
+			if (!parsed.password) {
+				rejectPassword("Esta sala tiene contraseña"); // sin gastar CPU
+				return;
+			}
+			if (tooFastIp(ip)) {
+				tooMany();
+				return;
+			}
+			const ok = await checkPass(existing, parsed.password);
+			if (!ok) {
+				rejectPassword("Contraseña incorrecta");
+				return;
+			}
+		} else if (!existing && parsed.password) {
+			// sala nueva con contraseña
+			if (tooFastIp(ip)) {
+				tooMany();
+				return;
+			}
+			newPass = await makePass(parsed.password);
+		}
+
+		// después del await: ¿se cayó la conexión o cambió la sala mientras tanto?
+		if (ws.readyState !== WebSocket.OPEN) return;
+		let room = rooms.get(parsed.room);
+		if (room !== existing) {
+			// se vació, la crearon o la recrearon mientras verificábamos: mejor que reintente
+			send(ws, {
+				type: "error",
+				message: "La sala cambió, intenta de nuevo",
+			});
+			return;
+		}
+		const late = capacityError(room);
+		if (late) {
+			send(ws, { type: "error", message: late });
+			return;
+		}
+
+		if (!room) {
+			room = {
+				name: parsed.room,
+				members: new Set(),
+				page: null,
+				video: null,
+				updatedAt: 0,
+				epoch: 0,
+				waiting: null,
+				playAfter: false,
+				wantPlay: false,
+				holdTimer: null,
+				holdStartedAt: 0,
+				waitTotal: 0,
+				waitReason: "seek",
+				waitBy: undefined,
+				peersKey: "",
+				pass: newPass, // quien crea la sala puede ponerle contraseña
+			};
+			rooms.set(parsed.room, room);
+		}
+
+		// CAMBIO 7: desde aquí solo se usa el id PÚBLICO. El secreto que mandó el cliente no se guarda ni se reenvía.
+		const myId = publicId(parsed.profile.id);
+
+		// misma persona con una conexión vieja (reconexión): la vieja se descarta sin avisos.
+		// Solo coincide quien tenga el mismo secreto, así que nadie puede expulsar a otro.
+		for (const old of [...room.members]) {
+			if (profileOf.get(old)?.id === myId) {
+				leave(old, "silent");
+				old.close();
+			}
+		}
+
+		const profile: Profile = {
+			id: myId,
+			name: uniqueName(room, parsed.profile.name),
+			avatar: parsed.profile.avatar,
+		};
+		room.members.add(ws);
+		roomOf.set(ws, room);
+		profileOf.set(ws, profile);
+
+		const key = `${room.name}|${profile.id}`;
+		const droppedAt = recentlyDropped.get(key);
+		recentlyDropped.delete(key);
+		const returning =
+			droppedAt !== undefined &&
+			Date.now() - droppedAt < RECONNECT_GRACE_MS;
+
+		send(ws, {
+			type: "joined",
+			room: room.name,
+			peers: room.members.size,
+			you: profile.id,
+			members: membersInfo(room),
+			locked: room.pass !== null,
+		});
+		send(ws, { type: "room-page", page: room.page });
+		emit(room, returning ? "back" : "join", profile, undefined, ws);
+		sendPeers(room, true);
+		console.log(
+			`[${room.name}] +1 ${profile.name}${returning ? " (volvió)" : ""} → ${room.members.size}`,
+		);
+		// El estado del video se envía cuando el cliente reporta su página (mensaje "page")
+	} finally {
+		joining.delete(ws);
+	}
+}
+
+const wss = new WebSocketServer({
+	port: PORT,
+	maxPayload: 4096,
+	// CAMBIO 6: rechaza con HTTP 403 (antes de crear el socket) a las páginas web
+	verifyClient: (info, done) => {
+		if (originAllowed(info.origin)) {
+			done(true);
+			return;
+		}
+		console.log(`origen rechazado: ${info.origin}`);
+		done(false, 403, "Origen no permitido");
+	},
+});
+
+wss.on("connection", (ws, req) => {
 	if (wss.clients.size > MAX_CONNECTIONS) {
 		console.log(`conexión rechazada: ya hay ${MAX_CONNECTIONS}`);
 		ws.close(1013, "Servidor lleno"); // 1013 = "intenta más tarde"
 		return;
 	}
+	ipOf.set(ws, clientIp(req));
 	const deadline = setTimeout(() => {
 		if (!roomOf.has(ws)) ws.close(1008, "Sin actividad");
 	}, JOIN_DEADLINE_MS);
@@ -681,95 +984,7 @@ wss.on("connection", (ws) => {
 		}
 
 		if (parsed.type === "join") {
-			leave(ws); // si ya estaba en otra sala, sale primero
-			let room = rooms.get(parsed.room);
-			if (!room && rooms.size >= MAX_ROOMS) {
-				send(ws, {
-					type: "error",
-					message: "El servidor alcanzó el máximo de salas",
-				});
-				return;
-			}
-			if (room && room.members.size >= MAX_ROOM_MEMBERS) {
-				send(ws, {
-					type: "error",
-					message: `La sala está llena (máximo ${MAX_ROOM_MEMBERS})`,
-				});
-				return;
-			}
-			if (!room) {
-				room = {
-					name: parsed.room,
-					members: new Set(),
-					page: null,
-					video: null,
-					updatedAt: 0,
-					epoch: 0,
-					waiting: null,
-					playAfter: false,
-					wantPlay: false,
-					holdTimer: null,
-					holdStartedAt: 0,
-					waitTotal: 0,
-					waitReason: "seek",
-					waitBy: undefined,
-					peersKey: "",
-					pass: null,
-				};
-				room.pass = parsed.password ? makePass(parsed.password) : null; // quien crea la sala puede ponerle contraseña
-				rooms.set(parsed.room, room);
-			} else if (!checkPass(room, parsed.password ?? "")) {
-				const fails = (passFails.get(ws) ?? 0) + 1;
-				passFails.set(ws, fails);
-				send(ws, {
-					type: "error",
-					code: "password",
-					message: parsed.password
-						? "Contraseña incorrecta"
-						: "Esta sala tiene contraseña",
-				});
-				if (fails >= MAX_PASSWORD_FAILS) ws.close();
-				return;
-			}
-			// misma persona con una conexión vieja (reconexión): la vieja se descarta sin avisos
-			for (const old of [...room.members]) {
-				if (profileOf.get(old)?.id === parsed.profile.id) {
-					leave(old, "silent");
-					old.close();
-				}
-			}
-			room.members.add(ws);
-			roomOf.set(ws, room);
-			profileOf.set(ws, parsed.profile);
-
-			const key = `${room.name}|${parsed.profile.id}`;
-			const droppedAt = recentlyDropped.get(key);
-			recentlyDropped.delete(key);
-			const returning =
-				droppedAt !== undefined &&
-				Date.now() - droppedAt < RECONNECT_GRACE_MS;
-
-			send(ws, {
-				type: "joined",
-				room: room.name,
-				peers: room.members.size,
-				you: parsed.profile.id,
-				members: membersInfo(room),
-				locked: room.pass !== null,
-			});
-			send(ws, { type: "room-page", page: room.page });
-			emit(
-				room,
-				returning ? "back" : "join",
-				parsed.profile,
-				undefined,
-				ws,
-			);
-			sendPeers(room, true);
-			console.log(
-				`[${room.name}] +1 ${parsed.profile.name}${returning ? " (volvió)" : ""} → ${room.members.size}`,
-			);
-			// El estado del video se envía cuando el cliente reporta su página (mensaje "page")
+			void handleJoin(ws, parsed);
 			return;
 		}
 
@@ -837,6 +1052,7 @@ wss.on("connection", (ws) => {
 		}
 
 		if (parsed.type === "page") {
+			if (tooFast(pageTimes, ws, PAGE_BURST, PAGE_WINDOW_MS)) return;
 			const wasSynced = isSynced(room, ws);
 			pageOf.set(ws, parsed.url);
 			videoOf.set(ws, parsed.video);
@@ -936,6 +1152,7 @@ wss.on("connection", (ws) => {
 		if (!isSynced(room, ws)) return;
 
 		if (parsed.type === "state") {
+			if (tooFast(stateTimes, ws, STATE_BURST, STATE_WINDOW_MS)) return;
 			if (parsed.reply) {
 				// Respuesta a "request-state": dice DÓNDE va, no si hay que reproducir. Puede estar
 				// pausado solo porque una espera anterior lo detuvo; lo que cuenta es lo que la gente quiere.
@@ -993,6 +1210,17 @@ wss.on("connection", (ws) => {
 
 // Heartbeat: detecta conexiones muertas (cierre de laptop, caída de wifi...)
 const heartbeat = setInterval(() => {
+	const now = Date.now();
+	// limpiar desconexiones viejas para que el mapa no crezca sin fin
+	for (const [k, t] of recentlyDropped) {
+		if (now - t > RECONNECT_GRACE_MS) recentlyDropped.delete(k);
+	}
+	// limpiar IPs que ya no tienen cálculos recientes
+	for (const [ip, times] of scryptByIp) {
+		if (times.every((t) => now - t >= IP_SCRYPT_WINDOW_MS))
+			scryptByIp.delete(ip);
+	}
+
 	for (const ws of wss.clients) {
 		if (!alive.has(ws)) {
 			ws.terminate();
